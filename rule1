@@ -1,0 +1,276 @@
+import { useState, useCallback, useRef } from 'react';
+import RouletteWheel from '@/components/RouletteWheel';
+import BettingBoard, { type AnimationPhase } from '@/components/BettingBoard';
+import ChipSelector from '@/components/ChipSelector';
+import { type Bet, type BetType, evaluateBet, betLabel, getNumberColor, WHEEL_ORDER } from '@/lib/roulette';
+import { Button } from '@/components/ui/button';
+import { Eraser, RotateCcw } from 'lucide-react';
+
+const MAX_SPINS = 10;
+const INITIAL_BALANCE = 100;
+
+export default function Index() {
+  const [balance, setBalance] = useState(INITIAL_BALANCE);
+  const [bets, setBets] = useState<Bet[]>([]);
+  const [chipValue, setChipValue] = useState(1);
+  const [spinning, setSpinning] = useState(false);
+  const [result, setResult] = useState<number | null>(null);
+  const [spinCount, setSpinCount] = useState(0);
+  const [message, setMessage] = useState<string | null>(null);
+  const [history, setHistory] = useState<number[]>([]);
+  const [lastWin, setLastWin] = useState<number | null>(null);
+  const [sessionOver, setSessionOver] = useState(false);
+  const [animPhase, setAnimPhase] = useState<AnimationPhase>('idle');
+  const [pendingResult, setPendingResult] = useState<number | null>(null);
+  const [eraserMode, setEraserMode] = useState(false);
+  const [lastBets, setLastBets] = useState<Bet[]>([]);
+  const balanceRef = useRef<HTMLSpanElement>(null);
+
+  const totalBet = bets.reduce((s, b) => s + b.amount, 0);
+  const displayBalance = balance - totalBet;
+
+  const betKey = (type: BetType) => {
+    if (type.kind === 'split') return `split:${type.values.sort((a,b)=>a-b).join(',')}`;
+    if (type.kind === 'corner') return `corner:${type.values.sort((a,b)=>a-b).join(',')}`;
+    return JSON.stringify(type);
+  };
+
+  const placeBet = useCallback((type: BetType) => {
+    if (spinning || sessionOver || animPhase !== 'idle') return;
+    if (balance - totalBet < chipValue) {
+      setMessage('No tienes fichas suficientes');
+      return;
+    }
+    const key = betKey(type);
+    setBets((prev) => {
+      const existing = prev.find((b) => betKey(b.type) === key);
+      if (existing) {
+        return prev.map((b) => betKey(b.type) === key ? { ...b, amount: b.amount + chipValue } : b);
+      }
+      return [...prev, { type, amount: chipValue }];
+    });
+    setMessage(null);
+  }, [spinning, sessionOver, balance, totalBet, chipValue, animPhase]);
+
+  const removeBet = useCallback((type: BetType) => {
+    const key = betKey(type);
+    setBets((prev) => prev.filter((b) => betKey(b.type) !== key));
+    setMessage(null);
+  }, []);
+
+  const repeatLastBet = useCallback(() => {
+    if (spinning || sessionOver || animPhase !== 'idle' || lastBets.length === 0) return;
+    const totalNeeded = lastBets.reduce((s, b) => s + b.amount, 0);
+    if (totalNeeded > balance - totalBet) {
+      setMessage('No tienes fichas suficientes para repetir');
+      return;
+    }
+    setBets(lastBets.map(b => ({ ...b })));
+    setMessage(null);
+  }, [spinning, sessionOver, animPhase, lastBets, balance, totalBet]);
+
+  const spin = useCallback(() => {
+    if (bets.length === 0) {
+      setMessage('Coloca al menos una apuesta');
+      return;
+    }
+    setSpinning(true);
+    setMessage(null);
+    setLastWin(null);
+    setEraserMode(false);
+    const r = WHEEL_ORDER[Math.floor(Math.random() * 37)];
+    setResult(r);
+    setPendingResult(r);
+  }, [bets]);
+
+  const onSpinEnd = useCallback(() => {
+    if (pendingResult === null) return;
+    setSpinning(false);
+    setAnimPhase('dolly');
+    setTimeout(() => setAnimPhase('fadeout'), 1200);
+    setTimeout(() => setAnimPhase('multiply'), 2400);
+    setTimeout(() => setAnimPhase('fly'), 4400);
+  }, [pendingResult]);
+
+  const onAnimationDone = useCallback(() => {
+    if (pendingResult === null) return;
+    const r = pendingResult;
+    setAnimPhase('idle');
+    const newSpin = spinCount + 1;
+    setSpinCount(newSpin);
+    setHistory((h) => [r, ...h]);
+
+    let totalReturn = 0;
+    bets.forEach((b) => {
+      const ev = evaluateBet(b.type, r);
+      if (ev > 0) {
+        totalReturn += (ev + 1) * b.amount;
+      }
+    });
+
+    const newBalance = balance - totalBet + totalReturn;
+    const net = totalReturn - totalBet;
+    setBalance(newBalance);
+    setLastWin(net);
+    setLastBets([...bets]);
+    setBets([]);
+    setPendingResult(null);
+
+    const color = getNumberColor(r);
+    const colorLabel = color === 'red' ? 'Rojo' : color === 'black' ? 'Negro' : 'Verde';
+    const parity = r === 0 ? '' : r % 2 === 0 ? ', Par' : ', Impar';
+
+    if (newSpin >= MAX_SPINS || newBalance <= 0) {
+      setSessionOver(true);
+      setMessage(`¡Sesión terminada! Resultado: ${r} (${colorLabel}${parity}). Balance final: ${newBalance} fichas.`);
+    } else {
+      setMessage(`Resultado: ${r} (${colorLabel}${parity}). ${net >= 0 ? `Ganaste ${net}` : `Perdiste ${Math.abs(net)}`} fichas.`);
+    }
+  }, [pendingResult, bets, balance, totalBet, spinCount]);
+
+  const resetGame = () => {
+    setBalance(INITIAL_BALANCE);
+    setBets([]);
+    setSpinCount(0);
+    setResult(null);
+    setMessage(null);
+    setHistory([]);
+    setLastWin(null);
+    setSessionOver(false);
+    setAnimPhase('idle');
+    setPendingResult(null);
+    setEraserMode(false);
+    setLastBets([]);
+  };
+
+  const clearBets = () => {
+    setBets([]);
+    setMessage(null);
+  };
+
+  const colorDot = (n: number) => {
+    const c = getNumberColor(n);
+    return c === 'red' ? 'bg-roulette-red' : c === 'black' ? 'bg-roulette-black' : 'bg-roulette-green';
+  };
+
+  return (
+    <div className="min-h-screen bg-background text-foreground font-sans">
+      <header className="border-b border-border px-6 py-4 flex items-center justify-between">
+        <h1 className="font-display text-2xl font-bold text-primary">Ruleta Europea</h1>
+        <div className="flex items-center gap-6 text-sm">
+          <div>
+            <span className="text-muted-foreground">Fichas:</span>{' '}
+            <span ref={balanceRef} className={`font-bold text-primary text-lg ${animPhase === 'fly' ? 'animate-pulse' : ''}`}>{displayBalance}</span>
+          </div>
+          <div>
+            <span className="text-muted-foreground">Tirada:</span>{' '}
+            <span className="font-bold">{spinCount}/{MAX_SPINS}</span>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex gap-8 p-6 max-w-[1400px] mx-auto">
+        <div className="flex flex-col items-center gap-6 w-80 shrink-0">
+          <RouletteWheel spinning={spinning} result={result} onSpinEnd={onSpinEnd} />
+
+          <ChipSelector selectedValue={chipValue} onSelect={(v) => { setChipValue(v); setEraserMode(false); }} />
+
+          <div className="flex gap-2 w-full">
+            <Button
+              onClick={spin}
+              disabled={spinning || bets.length === 0 || sessionOver || animPhase !== 'idle'}
+              className="flex-1 bg-primary text-primary-foreground hover:bg-gold-light font-bold text-base h-12"
+            >
+              {spinning ? 'Girando...' : animPhase !== 'idle' ? 'Resolviendo...' : 'Tirar Ruleta'}
+            </Button>
+            <Button
+              onClick={() => setEraserMode(!eraserMode)}
+              disabled={spinning || animPhase !== 'idle'}
+              variant={eraserMode ? 'default' : 'outline'}
+              className={`h-12 w-12 p-0 ${eraserMode ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90' : ''}`}
+              title="Borrador"
+            >
+              <Eraser className="w-5 h-5" />
+            </Button>
+            <Button
+              onClick={clearBets}
+              disabled={spinning || bets.length === 0 || animPhase !== 'idle'}
+              variant="outline"
+              className="h-12"
+            >
+              Limpiar
+            </Button>
+          </div>
+
+          {lastBets.length > 0 && !sessionOver && animPhase === 'idle' && !spinning && (
+            <Button
+              onClick={repeatLastBet}
+              variant="outline"
+              className="w-full h-10 gap-2"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Repetir apuesta anterior
+            </Button>
+          )}
+
+          {sessionOver && (
+            <Button onClick={resetGame} className="w-full bg-roulette-green text-foreground hover:brightness-110 h-12 font-bold">
+              Nueva Sesión
+            </Button>
+          )}
+
+          {message && (
+            <div className={`text-sm text-center px-4 py-3 rounded-lg w-full ${
+              lastWin !== null && lastWin > 0 ? 'bg-roulette-green/20 text-green-300' :
+              lastWin !== null && lastWin < 0 ? 'bg-accent/20 text-red-300' :
+              'bg-secondary text-secondary-foreground'
+            }`}>
+              {message}
+            </div>
+          )}
+
+          {bets.length > 0 && (
+            <div className="w-full">
+              <h3 className="text-xs text-muted-foreground mb-2 uppercase tracking-wider">Apuestas activas ({totalBet} fichas)</h3>
+              <div className="flex flex-wrap gap-1.5">
+                {bets.map((b, i) => (
+                  <span key={i} className="bg-secondary text-secondary-foreground text-xs px-2 py-1 rounded">
+                    {betLabel(b.type)}: {b.amount}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {history.length > 0 && (
+            <div className="w-full">
+              <h3 className="text-xs text-muted-foreground mb-2 uppercase tracking-wider">Historial</h3>
+              <div className="flex flex-wrap gap-1.5">
+                {history.map((n, i) => (
+                  <span key={i} className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${colorDot(n)} text-foreground`}>
+                    {n}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-x-auto flex items-start justify-center pt-4">
+          <BettingBoard
+            onPlaceBet={placeBet}
+            onRemoveBet={removeBet}
+            disabled={spinning || sessionOver}
+            bets={bets}
+            chipValue={chipValue}
+            animationPhase={animPhase}
+            spinResult={pendingResult}
+            balanceRef={balanceRef}
+            onAnimationDone={onAnimationDone}
+            eraserMode={eraserMode}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
